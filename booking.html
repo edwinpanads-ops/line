@@ -50,6 +50,11 @@
         const NICKNAME_FIELD_NAME = 'answers[0]'; 
         const USERID_FIELD_NAME = 'answers[1]'; 
 
+        // 進預約頁前先問後端：只有「可以預約」的客人才放行，其他人轉回預約諮詢主連結
+        const ROUTE_API_URL = 'https://line-oa-copilot.vercel.app/api/liff/booking-route';
+        const ROUTE_TIMEOUT_MS = 5000;
+        const MAIN_LIFF_URL = 'https://liff.line.me/2008869736-IyDsEMo6';
+
 
         // ==========================================
         //  【核心邏輯 (安全版)】
@@ -76,6 +81,15 @@
                     return; // 登入會重整頁面，所以這裡直接 return
                 }
 
+                const route = await askRoute();
+                if (route !== 'booking') {
+                    // booked／contact 由主連結顯示畫面；其他（含查詢失敗）直接去申請表。
+                    // go=form 讓主連結不再查一次，兩頁才不會互相跳來跳去
+                    const hasScreen = route === 'booked' || route === 'contact';
+                    window.location.href = MAIN_LIFF_URL + (hasScreen ? '' : '?go=form');
+                    return;
+                }
+
                 // 獲取資料
                 const profile = await liff.getProfile();
                 const userId = profile.userId;
@@ -92,6 +106,26 @@
 
             } catch (err) {
                 showError('發生錯誤：' + err.message);
+            }
+        }
+
+        async function askRoute() {
+            const abort = new AbortController();
+            const timer = setTimeout(() => abort.abort(), ROUTE_TIMEOUT_MS);
+            try {
+                const response = await fetch(ROUTE_API_URL, {
+                    method: 'POST',
+                    headers: { Authorization: 'Bearer ' + liff.getAccessToken() },
+                    cache: 'no-store',
+                    signal: abort.signal
+                });
+                if (response.status !== 200) throw new Error('後端回 ' + response.status);
+                return ((await response.json()) || {}).route;
+            } catch (err) {
+                console.warn('分流查詢失敗，改去申請表：' + err.message);
+                return undefined;
+            } finally {
+                clearTimeout(timer);
             }
         }
 
