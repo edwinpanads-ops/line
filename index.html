@@ -94,6 +94,8 @@
                 // --- 判斷任務 ---
                 if (action === 'trigger') {
                     await handleAutoSend();
+                } else if (urlParams.get('go') === 'form') {
+                    await handleRedirectToForm(); // 預約頁已經查過，直接去申請表
                 } else {
                     await handleRoute(urlParams);
                 }
