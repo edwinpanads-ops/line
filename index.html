@@ -29,14 +29,33 @@
         }
         @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
         p { font-size: 14px; letter-spacing: 1px; }
+        [hidden] { display: none !important; }
+        .screen { box-sizing: border-box; width: 100%; max-width: 375px; padding: 24px; text-align: center; color: #6f625a; }
+        .screen h1 { font-size: 20px; line-height: 1.5; color: #4a3a31; margin: 0 0 12px; }
+        .screen p { font-size: 15px; line-height: 1.7; letter-spacing: 0; margin: 0 0 12px; }
+        .screen #meeting-time { font-size: 18px; font-weight: bold; color: #4a3a31; }
+        .screen button { width: 100%; margin-top: 12px; padding: 13px 16px; border: 0; border-radius: 8px; background-color: #cfa387; color: #3d2f27; font: inherit; font-size: 16px; font-weight: bold; cursor: pointer; }
         #error-msg { display: none; color: #d9534f; margin-top: 20px; font-size: 12px; }
     </style>
 </head>
 <body>
 
     <div class="loader"></div>
-    <p id="status-text">正在為您準備申請表...</p>
+    <p id="status-text">正在為你準備頁面…</p>
     <div id="error-msg"></div>
+
+    <section id="booked" class="screen" hidden>
+        <h1>你已經約好諮詢了</h1>
+        <p id="meeting-time" hidden></p>
+        <p>需要改時間的話，請回到聊天室告訴我們。</p>
+        <button type="button" class="back-to-chat" hidden>回到聊天室</button>
+    </section>
+
+    <section id="contact" class="screen" hidden>
+        <h1>請回到聊天室找我們</h1>
+        <p>你的預約需要由專人協助，直接在聊天室留言，我們會盡快回覆你。</p>
+        <button type="button" class="back-to-chat" hidden>回到聊天室</button>
+    </section>
 
     <script>
         // ==========================================
@@ -49,6 +68,12 @@
         // 自動發送的關鍵字 (如果需要的話)
         const KEYWORD = '索取申請表單'; 
         const LINE_OA_ID = '@306ebtoz'; 
+
+        // 自動分流：問後端這位客人該填表、去預約，還是已經約好
+        const ROUTE_API_URL = 'https://line-oa-copilot.vercel.app/api/liff/booking-route';
+        const ROUTE_TIMEOUT_MS = 5000; // 超過就照舊去申請表
+        const BOOKING_LIFF_URL = 'https://liff.line.me/2008869736-7mcgz8v0';
+        const AD_PARAM = /^(fbclid|fbc|fbp|utm_\w+)$/i; // 去預約頁時只帶這些廣告參數
 
         // ==========================================
         //  【核心邏輯】
@@ -70,7 +95,7 @@
                 if (action === 'trigger') {
                     await handleAutoSend();
                 } else {
-                    await handleRedirectToForm();
+                    await handleRoute(urlParams);
                 }
 
             } catch (err) {
@@ -92,7 +117,68 @@
             }
         }
 
-        // 任務 B：跳轉表單 (★這裡是修改重點★)
+        // 任務 B：自動分流。查不到、出錯、太慢都去申請表，不會讓沒填表的人進預約頁
+        async function handleRoute(urlParams) {
+            const { route, meetingAt } = await askRoute();
+            if (route === 'booking') {
+                const params = new URLSearchParams([...urlParams].filter(([name, value]) => AD_PARAM.test(name) && value));
+                const query = params.toString().replace(/\+/g, '%20');
+                window.location.href = BOOKING_LIFF_URL + (query ? '?' + query : '');
+            } else if (route === 'booked') {
+                const text = formatTaipeiTime(meetingAt);
+                const line = document.getElementById('meeting-time');
+                line.textContent = '時間：' + text;
+                line.hidden = !text;
+                showScreen('booked');
+            } else if (route === 'contact') {
+                showScreen('contact');
+            } else {
+                await handleRedirectToForm();
+            }
+        }
+
+        async function askRoute() {
+            const abort = new AbortController();
+            const timer = setTimeout(() => abort.abort(), ROUTE_TIMEOUT_MS);
+            try {
+                const response = await fetch(ROUTE_API_URL, {
+                    method: 'POST',
+                    headers: { Authorization: 'Bearer ' + liff.getAccessToken() },
+                    cache: 'no-store',
+                    signal: abort.signal
+                });
+                if (response.status !== 200) throw new Error('後端回 ' + response.status);
+                return (await response.json()) || {};
+            } catch (err) {
+                console.warn('分流查詢失敗，照舊去申請表：' + err.message);
+                return {};
+            } finally {
+                clearTimeout(timer);
+            }
+        }
+
+        function showScreen(id) {
+            document.querySelector('.loader').style.display = 'none';
+            document.getElementById('status-text').style.display = 'none';
+            const screen = document.getElementById(id);
+            const button = screen.querySelector('.back-to-chat');
+            button.hidden = !liff.isInClient();
+            button.addEventListener('click', () => liff.closeWindow());
+            screen.hidden = false;
+        }
+
+        // 例：12/30（三）14:00。一律用台灣時間，跟手機時區無關；沒寫時區就不顯示
+        function formatTaipeiTime(iso) {
+            if (!/(Z|[+-]\d\d:?\d\d)$/.test(iso || '')) return '';
+            const time = new Date(Date.parse(iso) + 8 * 60 * 60 * 1000);
+            if (isNaN(time)) return '';
+            const pad = (n) => String(n).padStart(2, '0');
+            return `${time.getUTCMonth() + 1}/${time.getUTCDate()}` +
+                `（${'日一二三四五六'[time.getUTCDay()]}）` +
+                `${pad(time.getUTCHours())}:${pad(time.getUTCMinutes())}`;
+        }
+
+        // 跳轉申請表
         async function handleRedirectToForm() {
             try {
                 const profile = await liff.getProfile();
